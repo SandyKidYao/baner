@@ -8,6 +8,9 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("invalid name: {0}")]
     InvalidName(String),
+    /// 图片超过 storage::MAX_IMAGE_BYTES
+    #[error("image too large: {0} bytes")]
+    ImageTooLarge(usize),
     #[error("secure storage: {0}")]
     Secret(String),
     #[error("git: {0}")]

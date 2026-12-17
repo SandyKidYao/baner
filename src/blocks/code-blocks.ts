@@ -480,6 +480,13 @@ function fencedAt(state: EditorState, pos: number): SyntaxNode | null {
 
 let noteTimer: ReturnType<typeof setTimeout> | undefined;
 
+/** 在 at 所在行的末尾显示一条几秒后消失的结果提示(格式化代码、粘贴图片共用) */
+export function showNote(view: EditorView, at: number, text: string, ok: boolean) {
+  clearTimeout(noteTimer);
+  view.dispatch({ effects: setNote.of({ at, text, ok }) });
+  noteTimer = setTimeout(() => view.dispatch({ effects: setNote.of(null) }), 2500);
+}
+
 /** ⇧⌥F:格式化光标所在代码块的内容。光标不在代码块里时不处理。 */
 export function formatCodeBlock(view: EditorView): boolean {
   const { state } = view;
@@ -489,11 +496,7 @@ export function formatCodeBlock(view: EditorView): boolean {
   const p = codeParts(state, node);
   if (spansBlocks(state, p) || p.textTo <= p.textFrom) return true;
   const code = state.doc.sliceString(p.textFrom, p.textTo);
-  const note = (text: string, ok: boolean) => {
-    clearTimeout(noteTimer);
-    view.dispatch({ effects: setNote.of({ at: p.from, text, ok }) });
-    noteTimer = setTimeout(() => view.dispatch({ effects: setNote.of(null) }), 2500);
-  };
+  const note = (text: string, ok: boolean) => showNote(view, p.from, text, ok);
   void import("./format-code").then(async ({ formatCode }) => {
     const r = await formatCode(code, p.lang);
     // 格式化期间内容被改过:放弃,以免覆盖新的输入

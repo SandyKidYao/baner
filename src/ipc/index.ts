@@ -42,6 +42,12 @@ export const loadDrawing = (tab: string, block: Pick<Block, "id" | "key">) =>
   invoke<Drawing | null>("load_drawing", { tab, id: block.id, key: block.key });
 export const saveDrawing = (tab: string, block: Pick<Block, "id" | "key">, drawing: Drawing) =>
   invoke<boolean>("save_drawing", { tab, id: block.id, key: block.key, drawing });
+// 图片字节不走 JSON(ADR-0011):写入时请求体是原始字节,tab 和图片名放在请求头里;读出时直接是字节
+/** 写入文本块里的一张图片;name 形如 "<id>.png" */
+export const saveImage = (tab: string, name: string, bytes: Uint8Array) =>
+  invoke<void>("save_image", bytes, { headers: { "baner-tab": tab, "baner-name": name } });
+/** 读取一张图片;不存在时返回空的 ArrayBuffer */
+export const loadImage = (tab: string, name: string) => invoke<ArrayBuffer>("load_image", { tab, name });
 export const listTabs = () => invoke<TabMeta[]>("list_tabs");
 export const saveTab = (tab: TabMeta) => invoke<void>("save_tab", { tab });
 /** 新建 tab:默认不同步(记进本机配置),返回更新后的同步配置 */

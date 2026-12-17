@@ -24,6 +24,7 @@ import {
   touched,
 } from "./code-blocks";
 import { blocksField } from "./editor";
+import { ImageWidget, imageTheme, isLocalImage } from "./images";
 
 export type MdMode = "wysiwyg" | "source";
 
@@ -213,6 +214,15 @@ function build(view: EditorView, mode: MdMode): DecorationSet {
                 add(marks[1].from, n.to, mark("md-mk"));
               }
             } else if (url) add(url.from, url.to, mark("md-link"));
+            return false;
+          }
+          case "Image": {
+            // 本 tab 里的图片:所见模式、光标不在这一行时显示成图片;否则原文淡色显示
+            const url = n.node.getChild("URL");
+            const src = url ? doc.sliceString(url.from, url.to) : "";
+            if (live(n.from) && isLocalImage(src))
+              add(n.from, n.to, Decoration.replace({ widget: new ImageWidget(src) }));
+            else add(n.from, n.to, mark("md-mk"));
             return false;
           }
           case "Blockquote":
@@ -412,6 +422,7 @@ export function markdown(mode: MdMode): Extension {
   return [
     mdLanguage,
     theme,
+    imageTheme,
     codeBlocks.base,
     mode === "source" ? [sourceTheme, lineNumbers] : codeBlocks.rendered,
     livePlugin(mode),

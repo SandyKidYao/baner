@@ -6,6 +6,7 @@ import { type Block, deleteBlock, isKeyMismatch, isLocked, loadBlocks, saveBlock
 import { GearIcon, LockIcon } from "../rail/icons";
 import { debounce } from "./debounce";
 import { blockExtensions, drawHooks, insertBlockAfter, insertDrawing } from "./editor";
+import { TabImages } from "./images";
 import { type MdMode, markdown } from "./markdown";
 import { type Diff, diff, isDraw, newBlock, parse, serialize } from "./model";
 
@@ -71,6 +72,7 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
         saved$.current?.();
       },
     });
+    const images = new TabImages(tab, enqueue);
     // 新出现的图块只有在内容已知时才能写(撤销删除时从缓存写回);新插入的图块由图块编辑器保存
     const pending = (d: Diff) => ({
       deletes: d.deletes,
@@ -110,6 +112,7 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
               blockExtensions(),
               mdCompartment.of(markdown(mode.current)),
               drawHooks.of(draws.hooks),
+              images.extension,
               EditorView.contentAttributes.of({ "aria-label": "块编辑区", "data-testid": "editor" }),
               EditorView.updateListener.of((u) => {
                 if (u.docChanged && !u.transactions.some((t) => t.annotation(external)))
@@ -181,6 +184,7 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
       view?.destroy();
       viewRef.current = null;
       draws.destroy();
+      images.destroy();
       if (api) api.current = null;
     };
   }, [tab, api, mdCompartment]);

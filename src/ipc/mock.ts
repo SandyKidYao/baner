@@ -33,7 +33,12 @@ type Db = Record<string, Block[]> & {
   __history?: SyncEntry[];
   /** 图块内容,键为 "<tab>/<块id>" */
   __drawings?: Record<string, Drawing>;
+  /** 文本块里的图片(base64),键为 "<tab>/<图片名>" */
+  __images?: Record<string, string>;
 };
+
+const toBase64 = (b: Uint8Array) => btoa(Array.from(b, (c) => String.fromCharCode(c)).join(""));
+const fromBase64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 function read(): Db {
   try {
@@ -113,6 +118,14 @@ export function installMockIpc() {
         ];
         write(db);
         return true;
+      }
+      case "load_image": {
+        const x = args as { tab: string; name: string };
+        const t = (db.__tabs ?? []).find((y) => y.id === x.tab);
+        if (t?.encrypted && !db.__crypto?.configured)
+          throw "locked: master key not configured on this device";
+        const b64 = db.__images?.[`${x.tab}/${x.name}`];
+        return b64 ? fromBase64(b64).buffer : new ArrayBuffer(0);
       }
       case "list_tabs": {
         const locked = !db.__crypto?.configured;
@@ -308,4 +321,20 @@ export function installMockIpc() {
     }
   };
   mockIPC((cmd, args) => handler(cmd, args));
+  // mockIPC 不把请求头交给回调,save_image(原始字节 + 请求头)在这里单独接住
+  const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+  const inner = internals.invoke;
+  internals.invoke = async (cmd, args, options) => {
+    if (cmd !== "save_image") return inner(cmd, args, options);
+    const h = new Headers(options?.headers);
+    const tab = h.get("baner-tab");
+    const name = h.get("baner-name");
+    if (!tab || !name || !(args instanceof Uint8Array)) throw "invalid name: bad save_image request";
+    const db = read();
+    db.__images = { ...db.__images, [`${tab}/${name}`]: toBase64(args) };
+    write(db);
+    return null;
+  };
 }
+
+type Invoke = (cmd: string, args?: unknown, options?: { headers?: HeadersInit }) => Promise<unknown>;

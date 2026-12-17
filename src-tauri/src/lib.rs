@@ -94,6 +94,38 @@ fn save_drawing(
         .save_drawing(&tab, &id, &key, &drawing)
 }
 
+/// 图片字节不走 JSON(ADR-0011):请求体是原始字节,tab 和图片名放在请求头里。
+fn image_header<'a>(request: &'a tauri::ipc::Request, name: &str) -> CmdResult<&'a str> {
+    request
+        .headers()
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| baner_core::Error::InvalidName(format!("missing header {name}")))
+}
+
+#[tauri::command]
+fn save_image(state: State<AppState>, request: tauri::ipc::Request) -> CmdResult<()> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(baner_core::Error::InvalidName(
+            "image body must be raw bytes".into(),
+        ));
+    };
+    let tab = image_header(&request, "baner-tab")?;
+    let name = image_header(&request, "baner-name")?;
+    state.store.lock().unwrap().save_image(tab, name, bytes)
+}
+
+/// 返回原始字节;图片不存在时返回空内容,界面显示为缺失
+#[tauri::command]
+fn load_image(
+    state: State<AppState>,
+    tab: String,
+    name: String,
+) -> CmdResult<tauri::ipc::Response> {
+    let bytes = state.store.lock().unwrap().load_image(&tab, &name)?;
+    Ok(tauri::ipc::Response::new(bytes.unwrap_or_default()))
+}
+
 #[tauri::command]
 fn list_tabs(state: State<AppState>) -> CmdResult<Vec<TabMeta>> {
     state.store.lock().unwrap().list_tabs()
@@ -506,6 +538,8 @@ pub fn run() {
             if let Some(k) = secrets.get(FILE_KEY)? {
                 store.set_key(Some(FileKey::parse(&k)?));
             }
+            // 编辑器载入之前清理没人引用的图片(ADR-0011);失败不影响启动,下次再清
+            let _ = store.clean_images();
             app.manage(AppState {
                 store: Arc::new(Mutex::new(store)),
                 data_dir: dir,
@@ -538,6 +572,8 @@ pub fn run() {
             delete_block,
             load_drawing,
             save_drawing,
+            save_image,
+            load_image,
             list_tabs,
             save_tab,
             create_tab,
