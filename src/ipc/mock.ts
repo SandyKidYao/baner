@@ -33,7 +33,12 @@ type Db = Record<string, Block[]> & {
   __history?: SyncEntry[];
   /** 图块内容,键为 "<tab>/<块id>" */
   __drawings?: Record<string, Drawing>;
+  /** 文本块里的图片(base64),键为 "<tab>/<图片名>" */
+  __images?: Record<string, string>;
 };
+
+const toBase64 = (b: Uint8Array) => btoa(Array.from(b, (c) => String.fromCharCode(c)).join(""));
+const fromBase64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 function read(): Db {
   try {
@@ -114,6 +119,14 @@ export function installMockIpc() {
         write(db);
         return true;
       }
+      case "load_image": {
+        const x = args as { tab: string; name: string };
+        const t = (db.__tabs ?? []).find((y) => y.id === x.tab);
+        if (t?.encrypted && !db.__crypto?.configured)
+          throw "locked: master key not configured on this device";
+        const b64 = db.__images?.[`${x.tab}/${x.name}`];
+        return b64 ? fromBase64(b64).buffer : new ArrayBuffer(0);
+      }
       case "list_tabs": {
         const locked = !db.__crypto?.configured;
         return [...(db.__tabs ?? [])]
@@ -144,12 +157,16 @@ export function installMockIpc() {
         const c2 = config(read().__sync ?? NO_SYNC);
         return saved instanceof Promise ? saved.then(() => c2) : c2;
       }
-      case "delete_tab":
+      case "delete_tab": {
         db.__tabs = (db.__tabs ?? []).filter((x) => x.id !== a.id);
         delete db[a.id ?? ""];
+        // 和核心层一样删掉整个文件夹:图块、图片一起删
+        for (const store of [db.__drawings, db.__images])
+          for (const k of Object.keys(store ?? {})) if (k.startsWith(`${a.id}/`)) delete store?.[k];
         if (db.__sync) db.__sync.unsyncedTabs = db.__sync.unsyncedTabs.filter((x) => x !== a.id);
         write(db);
         return null;
+      }
       case "sync_status": {
         const c = db.__sync ?? NO_SYNC;
         return {
@@ -220,7 +237,8 @@ export function installMockIpc() {
           "baner-mock-sync-count",
           String(Number(localStorage.getItem("baner-mock-sync-count")) + 1),
         );
-        // 测试可设置 localStorage["baner-mock-sync-incoming"] = {tabs, blocks} 模拟远端带来的内容
+        // 测试可设置 localStorage["baner-mock-sync-incoming"] = {tabs, blocks, images?} 模拟远端带来的内容;
+        // images 的键是 "<tab>/<图片名>",值是 base64
         const incoming = localStorage.getItem("baner-mock-sync-incoming");
         let changedTabs: string[] = [];
         // 测试可设置 localStorage["baner-mock-sync-keyreset"] 模拟本机钥匙被仓库里的主密钥取代
@@ -232,13 +250,19 @@ export function installMockIpc() {
           write(cur);
         }
         if (!err && incoming) {
-          const x = JSON.parse(incoming) as { tabs: TabMeta[]; blocks: Record<string, Block[]> };
+          const x = JSON.parse(incoming) as {
+            tabs: TabMeta[];
+            blocks: Record<string, Block[]>;
+            images?: Record<string, string>;
+          };
           const cur = read();
           cur.__tabs = [...(cur.__tabs ?? []), ...x.tabs];
           for (const [t, bs] of Object.entries(x.blocks)) cur[t] = bs;
+          cur.__images = { ...cur.__images, ...x.images };
           write(cur);
           localStorage.removeItem("baner-mock-sync-incoming");
-          changedTabs = x.tabs.map((t) => t.id);
+          const imageTabs = Object.keys(x.images ?? {}).map((k) => k.split("/")[0]);
+          changedTabs = [...new Set([...x.tabs.map((t) => t.id), ...Object.keys(x.blocks), ...imageTabs])];
         }
         // 测试可设置 localStorage["baner-mock-sync-noop"] 模拟没有任何变化的同步
         const noop = !!localStorage.getItem("baner-mock-sync-noop");
@@ -308,4 +332,26 @@ export function installMockIpc() {
     }
   };
   mockIPC((cmd, args) => handler(cmd, args));
+  // mockIPC 不把请求头交给回调,save_image(原始字节 + 请求头)在这里单独接住
+  const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+  const inner = internals.invoke;
+  internals.invoke = async (cmd, args, options) => {
+    if (cmd !== "save_image") return inner(cmd, args, options);
+    const h = new Headers(options?.headers);
+    const tab = h.get("baner-tab");
+    const name = h.get("baner-name");
+    if (!tab || !name || !(args instanceof Uint8Array)) throw "invalid name: bad save_image request";
+    // 测试可设置 localStorage["baner-mock-save-image-error"] 模拟写入失败
+    // 测试可设置 localStorage["baner-mock-save-image-delay"](毫秒)让写入变慢
+    const delay = Number(localStorage.getItem("baner-mock-save-image-delay"));
+    if (delay) await new Promise((r) => setTimeout(r, delay));
+    const err = localStorage.getItem("baner-mock-save-image-error");
+    if (err) throw err;
+    const db = read();
+    db.__images = { ...db.__images, [`${tab}/${name}`]: toBase64(args) };
+    write(db);
+    return null;
+  };
 }
+
+type Invoke = (cmd: string, args?: unknown, options?: { headers?: HeadersInit }) => Promise<unknown>;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { keyBetween, newId } from "../blocks/model";
+import { deleteAfterWrites } from "../blocks/save-queue";
 import { createTab, deleteTab, listTabs, loadBlocks, saveTab, type TabMeta } from "../ipc";
 
 const LAST = "baner.lastTab"; // 本机便利:记住上次打开的 tab
@@ -93,7 +94,8 @@ export function useTabs(onEdited?: () => void) {
   const remove = useCallback(
     async (id: string) => {
       if (!tabs || tabs.length <= 1) return;
-      await deleteTab(id);
+      // 排在这个 tab 还没落盘的写入之后,并丢弃之后的写入:否则晚到的写入会把文件夹(以明文)写回来
+      await deleteAfterWrites(id, () => deleteTab(id));
       const i = tabs.findIndex((t) => t.id === id);
       const rest = tabs.filter((t) => t.id !== id);
       setTabs(rest);
@@ -138,7 +140,7 @@ export function useTabs(onEdited?: () => void) {
     if (ph && list.length > 1 && list.some((t) => t.id === ph)) {
       const blocks = await loadBlocks(ph);
       if (blocks.every((b) => b.text.trim() === "")) {
-        await deleteTab(ph);
+        await deleteAfterWrites(ph, () => deleteTab(ph));
         list = list.filter((t) => t.id !== ph);
       }
       writeKey(PLACEHOLDER, null);

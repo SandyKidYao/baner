@@ -8,6 +8,12 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("invalid name: {0}")]
     InvalidName(String),
+    /// 往已删除(或从未建立)的 tab 写内容:文件夹不存在时不重新建,否则加密 tab 会被写成明文
+    #[error("tab not found: {0}")]
+    TabNotFound(String),
+    /// 图片超过 storage::MAX_IMAGE_BYTES
+    #[error("image too large: {0} bytes")]
+    ImageTooLarge(usize),
     #[error("secure storage: {0}")]
     Secret(String),
     #[error("git: {0}")]

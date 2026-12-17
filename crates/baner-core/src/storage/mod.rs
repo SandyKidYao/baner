@@ -2,6 +2,7 @@
 //! <root>/.baner/format.json
 //! <root>/tabs/<tab-id>/tab.json[.age]
 //! <root>/tabs/<tab-id>/<排序键>~<块id>.md[.age]
+//! <root>/tabs/<tab-id>/<图片id>.<png|jpg|jpeg|gif|webp>[.age]   文本块里用 `![](<图片id>.png)` 引用(ADR-0011)
 //!
 //! 加密 tab(存在 tab.json.age)的所有文件都以 `.age` 结尾(ADR-0004)。这里的读写接口对上层透明:
 //! 传入的都是「逻辑文件名」(不含 .age),按 tab 是否加密自动选择明文或密文。
@@ -12,10 +13,13 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod images;
 mod tabs;
+pub use images::MAX_IMAGE_BYTES;
 pub use tabs::TabMeta;
 
-pub const FORMAT_VERSION: u32 = 1;
+/// 2:tab 文件夹里可以有图片文件(ADR-0011)
+pub const FORMAT_VERSION: u32 = 2;
 const AGE: &str = ".age";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,7 +120,12 @@ impl Store {
         fs::create_dir_all(root.join(".baner"))?;
         fs::create_dir_all(root.join("tabs"))?;
         let fmt = root.join(".baner/format.json");
-        if !fmt.exists() {
+        // 没有或版本比本机旧时写成当前版本;更新的版本(新版应用写的)不动
+        let version = fs::read(&fmt)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| v["version"].as_u64());
+        if version.is_none_or(|v| v < u64::from(FORMAT_VERSION)) {
             fs::write(
                 &fmt,
                 serde_json::to_string_pretty(&serde_json::json!({ "version": FORMAT_VERSION }))?,
@@ -145,6 +154,16 @@ impl Store {
     pub(crate) fn tab_dir(&self, tab: &str) -> Result<PathBuf> {
         check_name(tab)?;
         Ok(self.root.join("tabs").join(tab))
+    }
+
+    /// 写块、图块、图片用的 tab 文件夹:必须已经存在(由 save_tab / 同步建立)。
+    /// tab 被删掉后晚到的写入不能把文件夹重新建出来:那时已没有 tab.json.age,内容会以明文写入并同步出去。
+    pub(crate) fn existing_tab_dir(&self, tab: &str) -> Result<PathBuf> {
+        let dir = self.tab_dir(tab)?;
+        if !dir.is_dir() {
+            return Err(Error::TabNotFound(tab.to_string()));
+        }
+        Ok(dir)
     }
 
     /// 读取逻辑文件:有 `.age` 版本就解密;都不存在返回 None。
@@ -234,7 +253,7 @@ impl Store {
     pub fn save_block(&self, tab: &str, block: &Block) -> Result<bool> {
         check_name(&block.id)?;
         check_name(&block.key)?;
-        let dir = self.tab_dir(tab)?;
+        let dir = self.existing_tab_dir(tab)?;
         self.write_logical(
             &dir,
             &format!("{}~{}.md", block.key, block.id),
@@ -273,7 +292,7 @@ impl Store {
     pub fn save_drawing(&self, tab: &str, id: &str, key: &str, d: &Drawing) -> Result<bool> {
         check_name(id)?;
         check_name(key)?;
-        let dir = self.tab_dir(tab)?;
+        let dir = self.existing_tab_dir(tab)?;
         let a = self.write_logical(&dir, &format!("{key}~{id}.excalidraw"), d.scene.as_bytes())?;
         let b = self.write_logical(&dir, &format!("{key}~{id}.svg"), d.svg.as_bytes())?;
         Ok(a || b)
@@ -343,9 +362,28 @@ mod tests {
     }
 
     #[test]
+    fn open_upgrades_older_format_version_but_not_newer() {
+        let d = tempfile::tempdir().unwrap();
+        let fmt = d.path().join(".baner/format.json");
+        let version = || {
+            let v: serde_json::Value = serde_json::from_slice(&fs::read(&fmt).unwrap()).unwrap();
+            v["version"].as_u64().unwrap()
+        };
+        fs::create_dir_all(d.path().join(".baner")).unwrap();
+        fs::write(&fmt, r#"{ "version": 1 }"#).unwrap();
+        Store::open(d.path()).unwrap();
+        assert_eq!(version(), u64::from(FORMAT_VERSION));
+        fs::write(&fmt, r#"{ "version": 99 }"#).unwrap();
+        Store::open(d.path()).unwrap();
+        assert_eq!(version(), 99);
+    }
+
+    #[test]
     fn save_then_list_roundtrip_in_key_order() {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(d.path()).unwrap();
+        // 写块之前 tab 文件夹要先存在(真实应用里由 create_tab 建立)
+        fs::create_dir_all(d.path().join("tabs/work")).unwrap();
         s.save_block("work", &b("b2", "a1", "second")).unwrap();
         s.save_block("work", &b("b1", "a0", "first")).unwrap();
         let got = s.list_blocks("work").unwrap();
@@ -357,6 +395,8 @@ mod tests {
     fn unchanged_text_is_not_rewritten() {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(d.path()).unwrap();
+        // 写块之前 tab 文件夹要先存在(真实应用里由 create_tab 建立)
+        fs::create_dir_all(d.path().join("tabs/work")).unwrap();
         assert!(s.save_block("work", &b("b1", "a0", "x")).unwrap());
         assert!(!s.save_block("work", &b("b1", "a0", "x")).unwrap());
     }
@@ -365,6 +405,8 @@ mod tests {
     fn delete_removes_file_and_is_idempotent() {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(d.path()).unwrap();
+        // 写块之前 tab 文件夹要先存在(真实应用里由 create_tab 建立)
+        fs::create_dir_all(d.path().join("tabs/work")).unwrap();
         s.save_block("work", &b("b1", "a0", "x")).unwrap();
         s.delete_block("work", "b1", "a0").unwrap();
         s.delete_block("work", "b1", "a0").unwrap();
@@ -375,6 +417,8 @@ mod tests {
     fn drawings_roundtrip_list_and_delete() {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(d.path()).unwrap();
+        // 写块之前 tab 文件夹要先存在(真实应用里由 create_tab 建立)
+        fs::create_dir_all(d.path().join("tabs/t1")).unwrap();
         s.save_block("t1", &b("b1", "a0", "text")).unwrap();
         let dr = Drawing {
             scene: r#"{"elements":[]}"#.into(),

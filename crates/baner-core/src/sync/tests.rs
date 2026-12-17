@@ -35,6 +35,7 @@ fn run(d: &Path) -> SyncReport {
     sync(d, &[], &NO).unwrap()
 }
 fn put(d: &Path, tab: &str, id: &str, text: &str) {
+    fs::create_dir_all(d.join("tabs").join(tab)).unwrap(); // 真实应用里由 create_tab 建立
     Store::open(d)
         .unwrap()
         .save_block(tab, &Block::text(id, "a0", text))
@@ -464,4 +465,89 @@ fn unreachable_remote_is_reported_as_network() {
         .port();
     let err = sync_against(&format!("http://127.0.0.1:{port}/o/r.git")).unwrap_err();
     assert!(matches!(err, Error::Network(_)), "{err}");
+}
+
+/// 评审 #1:A 删了引用还没同步,B 在另一个块里复用同一张图并同步;A 重启清理后再同步,图片不能丢。
+#[test]
+fn startup_image_cleanup_does_not_lose_an_image_reused_on_another_device() {
+    let e = env();
+    let png: &[u8] = b"\x89PNG\r\n\x1a\nPIXELS";
+    put(&e.a, "t1", "b1", "![](x.png)");
+    Store::open(&e.a)
+        .unwrap()
+        .save_image("t1", "x.png", png)
+        .unwrap();
+    run(&e.a);
+    run(&e.b);
+    put(&e.a, "t1", "b1", "删掉了");
+    Store::open(&e.b)
+        .unwrap()
+        .save_block("t1", &Block::text("b2", "a1", "又用了 ![](x.png)"))
+        .unwrap();
+    run(&e.b);
+    let tracked = tracked_files(&e.a).unwrap();
+    Store::open(&e.a).unwrap().clean_images(&tracked).unwrap(); // A 重启
+    run(&e.a);
+    run(&e.b);
+    for d in [&e.a, &e.b] {
+        assert!(get(d, "t1").iter().any(|t| t.contains("![](x.png)")));
+        assert_eq!(
+            Store::open(d)
+                .unwrap()
+                .load_image("t1", "x.png")
+                .unwrap()
+                .as_deref(),
+            Some(png),
+            "{}",
+            d.display()
+        );
+    }
+}
+
+/// 粘贴后、同步前就删掉了引用的图片:还没进 git,启动时照常清理;已同步的图片和 tab.json 都算已跟踪
+#[test]
+fn tracked_files_lists_synced_files_so_only_unsynced_images_are_cleaned() {
+    let e = env();
+    let png: &[u8] = b"\x89PNG\r\n\x1a\nPIXELS";
+    put(&e.a, "t1", "b1", "无引用");
+    let s = Store::open(&e.a).unwrap();
+    s.save_image("t1", "synced.png", png).unwrap();
+    run(&e.a);
+    s.save_image("t1", "fresh.png", png).unwrap();
+    let tracked = tracked_files(&e.a).unwrap();
+    assert!(tracked.contains("tabs/t1/synced.png") && tracked.contains("tabs/t1/a0~b1.md"));
+    assert!(!tracked.contains("tabs/t1/fresh.png"));
+    assert_eq!(s.clean_images(&tracked).unwrap(), vec!["t1/fresh.png"]);
+    assert!(
+        tracked_files(&e._tmp.path().join("not-a-repo"))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// 复审 #2:仓库在但读不了(配置损坏)时要报错,不能当成「没有仓库」,否则启动清理会删掉已同步的图片
+#[test]
+fn tracked_files_fails_when_the_repository_cannot_be_read() {
+    let e = env();
+    put(&e.a, "t1", "b1", "x");
+    run(&e.a);
+    fs::write(e.a.join(".git/config"), "[core\n garbage").unwrap();
+    assert!(tracked_files(&e.a).is_err());
+}
+
+/// 新建、还没有提交的仓库:HEAD 不存在不算错误
+#[test]
+fn tracked_files_of_a_fresh_repository_is_empty() {
+    let e = env();
+    assert!(tracked_files(&e.a).unwrap().is_empty());
+}
+
+/// 三审 #3:.git 在但 HEAD 丢了(libgit2 也报 NotFound)时不能当成「没有仓库」
+#[test]
+fn tracked_files_fails_when_git_dir_exists_but_head_is_missing() {
+    let e = env();
+    put(&e.a, "t1", "b1", "x");
+    run(&e.a);
+    fs::remove_file(e.a.join(".git/HEAD")).unwrap();
+    assert!(tracked_files(&e.a).is_err());
 }

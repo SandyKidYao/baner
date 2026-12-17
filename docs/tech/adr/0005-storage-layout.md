@@ -25,6 +25,7 @@ superseded_by:
     <排序键>~<块id>.md[.age]
     <排序键>~<块id>.excalidraw[.age]
     <排序键>~<块id>.svg[.age]
+    <图片id>.<png|jpg|jpeg|gif|webp>[.age]   文本块里的图片(格式版本 2 起,见 ADR-0011)
 ```
 
 ### 选项 B:每个 tab 一个顺序索引文件(index.json 列出块的顺序)
@@ -41,7 +42,7 @@ superseded_by:
 - 不同步的 tab 写进 `.git/info/exclude`,只在本机生效。
 - 文件在工作区和仓库里逐字节一致,不做换行符转换:本仓库 `core.autocrlf=false`,`.git/info/attributes` 写 `* -text`(都只在本机生效,不改变仓库里的布局)。
 - 每个 tab 的同步开关保存在本机的应用配置里;加密状态由 `.age` 后缀表示,随仓库同步。
-- `.baner/format.json` 记录格式版本,为以后迁移做准备。
+- `.baner/format.json` 记录格式版本,为以后迁移做准备。版本 2(2026-12-17)加入文本块里的图片文件,见 [ADR-0011](0011-images-in-text-blocks.md)。
 
 ## 理由
 

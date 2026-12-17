@@ -6,8 +6,10 @@ import { type Block, deleteBlock, isKeyMismatch, isLocked, loadBlocks, saveBlock
 import { GearIcon, LockIcon } from "../rail/icons";
 import { debounce } from "./debounce";
 import { blockExtensions, drawHooks, insertBlockAfter, insertDrawing } from "./editor";
+import { TabImages } from "./images";
 import { type MdMode, markdown } from "./markdown";
 import { type Diff, diff, isDraw, newBlock, parse, serialize } from "./model";
+import { createTabWriter, idle } from "./save-queue";
 
 /** 同步协调用:同步前先落盘,同步后按需从磁盘重新载入。 */
 export interface EditorApi {
@@ -56,13 +58,8 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
     let view: EditorView | undefined;
     let cancelled = false;
     const saved = new Map<string, Block>();
-    let chain = Promise.resolve();
-    const enqueue = (op: () => Promise<unknown>) => {
-      chain = chain.then(op).then(
-        () => {},
-        (e) => console.error("保存失败", e),
-      );
-    };
+    // 写入排进这个 tab 的队列(save-queue.ts):切走又马上切回时,新编辑器等旧编辑器的写入做完再载入
+    const enqueue = createTabWriter(tab);
     const draws = new DrawHost({
       tab,
       enqueue,
@@ -71,6 +68,7 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
         saved$.current?.();
       },
     });
+    const images = new TabImages(tab, enqueue);
     // 新出现的图块只有在内容已知时才能写(撤销删除时从缓存写回);新插入的图块由图块编辑器保存
     const pending = (d: Diff) => ({
       deletes: d.deletes,
@@ -95,7 +93,8 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
     const save = debounce(persist, 300);
     const flush = () => view && save.flush(view.state.doc.toString());
 
-    loadBlocks(tab)
+    idle(tab)
+      .then(() => loadBlocks(tab))
       .then((blocks) => {
         if (cancelled || !host.current) return;
         for (const b of blocks) saved.set(b.id, b);
@@ -110,6 +109,7 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
               blockExtensions(),
               mdCompartment.of(markdown(mode.current)),
               drawHooks.of(draws.hooks),
+              images.extension,
               EditorView.contentAttributes.of({ "aria-label": "块编辑区", "data-testid": "editor" }),
               EditorView.updateListener.of((u) => {
                 if (u.docChanged && !u.transactions.some((t) => t.annotation(external)))
@@ -138,17 +138,18 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
         flush: async () => {
           await draws.flush();
           flush();
-          await chain;
+          await idle(tab);
         },
         isDirty,
         reload: async () => {
-          await chain;
+          await idle(tab);
           if (!view || isDirty()) return false;
           const blocks = await loadBlocks(tab);
           if (!view || isDirty()) return false;
           saved.clear();
           for (const b of blocks) saved.set(b.id, b);
           draws.reload(); // 同步可能只改了图块内容,文档本身不变
+          images.reload(); // 也可能只带回了缺失的图片
           const doc = serialize(blocks.length > 0 ? blocks : [newBlock(null, null)]);
           if (doc === view.state.doc.toString()) return true;
           const head = Math.min(view.state.selection.main.head, doc.length);
@@ -174,6 +175,7 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
     document.addEventListener("visibilitychange", flush);
     return () => {
       cancelled = true;
+      images.destroy();
       void draws.flush();
       flush();
       window.removeEventListener("blur", flush);
