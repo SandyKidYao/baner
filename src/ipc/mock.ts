@@ -157,12 +157,16 @@ export function installMockIpc() {
         const c2 = config(read().__sync ?? NO_SYNC);
         return saved instanceof Promise ? saved.then(() => c2) : c2;
       }
-      case "delete_tab":
+      case "delete_tab": {
         db.__tabs = (db.__tabs ?? []).filter((x) => x.id !== a.id);
         delete db[a.id ?? ""];
+        // 和核心层一样删掉整个文件夹:图块、图片一起删
+        for (const store of [db.__drawings, db.__images])
+          for (const k of Object.keys(store ?? {})) if (k.startsWith(`${a.id}/`)) delete store?.[k];
         if (db.__sync) db.__sync.unsyncedTabs = db.__sync.unsyncedTabs.filter((x) => x !== a.id);
         write(db);
         return null;
+      }
       case "sync_status": {
         const c = db.__sync ?? NO_SYNC;
         return {

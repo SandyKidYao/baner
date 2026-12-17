@@ -227,3 +227,26 @@ test("三审 #4:选中文字粘贴图片后接着输入,不会把图片替换掉
   await expect(editor(page)).toContainText("图片说明");
   await expect(editor(page)).not.toContainText("要被替换的字");
 });
+
+test("四审:图片还在写时删除 tab,之后不会再写回这个 tab", async ({ page }) => {
+  await page.goto("/");
+  const rail = page.getByRole("navigation", { name: "tab" });
+  await rail.getByRole("button", { name: "新 tab" }).click();
+  await page.getByLabel("tab 名称").press("Enter");
+  const doomed = (await page.evaluate(
+    () => JSON.parse(localStorage.getItem("baner-mock-store") ?? "{}").__tabs[1].id,
+  )) as string;
+  await editor(page).click();
+  await page.keyboard.type("要删的 tab");
+  await page.evaluate(() => localStorage.setItem("baner-mock-save-image-delay", "800"));
+  await paste(page);
+  await rail.locator(".tab").nth(0).click(); // 切走,旧编辑器的写入还在队列里
+  await rail.locator(".tab").nth(1).click({ button: "right" });
+  await page.getByRole("menu").getByRole("menuitem", { name: "删除" }).click();
+  await page.getByRole("menu").getByRole("menuitem", { name: "再按一次确认删除" }).click();
+  await expect(rail.locator(".tab")).toHaveCount(1);
+  await page.waitForTimeout(1200); // 图片写完
+  const d = await db(page);
+  expect(d[doomed] ?? []).toEqual([]);
+  expect(Object.keys(d.__images ?? {}).filter((k) => k.startsWith(`${doomed}/`))).toEqual([]);
+});

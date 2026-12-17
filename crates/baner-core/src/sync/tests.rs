@@ -35,6 +35,7 @@ fn run(d: &Path) -> SyncReport {
     sync(d, &[], &NO).unwrap()
 }
 fn put(d: &Path, tab: &str, id: &str, text: &str) {
+    fs::create_dir_all(d.join("tabs").join(tab)).unwrap(); // 真实应用里由 create_tab 建立
     Store::open(d)
         .unwrap()
         .save_block(tab, &Block::text(id, "a0", text))

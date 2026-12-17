@@ -156,6 +156,16 @@ impl Store {
         Ok(self.root.join("tabs").join(tab))
     }
 
+    /// 写块、图块、图片用的 tab 文件夹:必须已经存在(由 save_tab / 同步建立)。
+    /// tab 被删掉后晚到的写入不能把文件夹重新建出来:那时已没有 tab.json.age,内容会以明文写入并同步出去。
+    pub(crate) fn existing_tab_dir(&self, tab: &str) -> Result<PathBuf> {
+        let dir = self.tab_dir(tab)?;
+        if !dir.is_dir() {
+            return Err(Error::TabNotFound(tab.to_string()));
+        }
+        Ok(dir)
+    }
+
     /// 读取逻辑文件:有 `.age` 版本就解密;都不存在返回 None。
     pub(crate) fn read_logical(&self, dir: &Path, name: &str) -> Result<Option<Vec<u8>>> {
         match fs::read(dir.join(format!("{name}{AGE}"))) {
@@ -243,7 +253,7 @@ impl Store {
     pub fn save_block(&self, tab: &str, block: &Block) -> Result<bool> {
         check_name(&block.id)?;
         check_name(&block.key)?;
-        let dir = self.tab_dir(tab)?;
+        let dir = self.existing_tab_dir(tab)?;
         self.write_logical(
             &dir,
             &format!("{}~{}.md", block.key, block.id),
@@ -282,7 +292,7 @@ impl Store {
     pub fn save_drawing(&self, tab: &str, id: &str, key: &str, d: &Drawing) -> Result<bool> {
         check_name(id)?;
         check_name(key)?;
-        let dir = self.tab_dir(tab)?;
+        let dir = self.existing_tab_dir(tab)?;
         let a = self.write_logical(&dir, &format!("{key}~{id}.excalidraw"), d.scene.as_bytes())?;
         let b = self.write_logical(&dir, &format!("{key}~{id}.svg"), d.svg.as_bytes())?;
         Ok(a || b)
@@ -372,6 +382,8 @@ mod tests {
     fn save_then_list_roundtrip_in_key_order() {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(d.path()).unwrap();
+        // 写块之前 tab 文件夹要先存在(真实应用里由 create_tab 建立)
+        fs::create_dir_all(d.path().join("tabs/work")).unwrap();
         s.save_block("work", &b("b2", "a1", "second")).unwrap();
         s.save_block("work", &b("b1", "a0", "first")).unwrap();
         let got = s.list_blocks("work").unwrap();
@@ -383,6 +395,8 @@ mod tests {
     fn unchanged_text_is_not_rewritten() {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(d.path()).unwrap();
+        // 写块之前 tab 文件夹要先存在(真实应用里由 create_tab 建立)
+        fs::create_dir_all(d.path().join("tabs/work")).unwrap();
         assert!(s.save_block("work", &b("b1", "a0", "x")).unwrap());
         assert!(!s.save_block("work", &b("b1", "a0", "x")).unwrap());
     }
@@ -391,6 +405,8 @@ mod tests {
     fn delete_removes_file_and_is_idempotent() {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(d.path()).unwrap();
+        // 写块之前 tab 文件夹要先存在(真实应用里由 create_tab 建立)
+        fs::create_dir_all(d.path().join("tabs/work")).unwrap();
         s.save_block("work", &b("b1", "a0", "x")).unwrap();
         s.delete_block("work", "b1", "a0").unwrap();
         s.delete_block("work", "b1", "a0").unwrap();
@@ -401,6 +417,8 @@ mod tests {
     fn drawings_roundtrip_list_and_delete() {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(d.path()).unwrap();
+        // 写块之前 tab 文件夹要先存在(真实应用里由 create_tab 建立)
+        fs::create_dir_all(d.path().join("tabs/t1")).unwrap();
         s.save_block("t1", &b("b1", "a0", "text")).unwrap();
         let dr = Drawing {
             scene: r#"{"elements":[]}"#.into(),

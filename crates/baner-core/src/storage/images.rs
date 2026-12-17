@@ -33,7 +33,7 @@ impl Store {
         if bytes.len() > MAX_IMAGE_BYTES {
             return Err(Error::ImageTooLarge(bytes.len()));
         }
-        let dir = self.tab_dir(tab)?;
+        let dir = self.existing_tab_dir(tab)?;
         self.write_logical(&dir, name, bytes)?;
         Ok(())
     }
@@ -127,6 +127,8 @@ mod tests {
     fn images_roundtrip_next_to_blocks_and_are_not_blocks() {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(d.path()).unwrap();
+        // 写块之前 tab 文件夹要先存在(真实应用里由 create_tab 建立)
+        fs::create_dir_all(d.path().join("tabs/t1")).unwrap();
         s.save_block("t1", &Block::text("b1", "a0", "看图 ![](k3x9.png)"))
             .unwrap();
         s.save_image("t1", "k3x9.png", PNG).unwrap();
@@ -137,6 +139,27 @@ mod tests {
         );
         assert_eq!(s.load_image("t1", "none.png").unwrap(), None);
         assert_eq!(s.list_blocks("t1").unwrap().len(), 1);
+    }
+
+    /// 四审:tab 删掉之后,晚到的写入不能把文件夹重新建出来(加密 tab 会变成明文)
+    #[test]
+    fn writes_into_a_deleted_tab_are_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let s = keyed(d.path());
+        s.save_tab(&TabMeta::new("t1", "密", "密", "a0")).unwrap();
+        s.set_tab_encrypted("t1", true).unwrap();
+        s.delete_tab("t1").unwrap();
+        assert!(s.save_image("t1", "late.png", PNG).is_err());
+        assert!(
+            s.save_block("t1", &Block::text("b1", "a0", "secret"))
+                .is_err()
+        );
+        let dr = crate::storage::Drawing {
+            scene: "{}".into(),
+            svg: "<svg/>".into(),
+        };
+        assert!(s.save_drawing("t1", "d1", "a0", &dr).is_err());
+        assert!(!d.path().join("tabs/t1").exists());
     }
 
     #[test]
@@ -193,6 +216,9 @@ mod tests {
     fn clean_removes_only_unreferenced_images() {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(d.path()).unwrap();
+        // 写块之前 tab 文件夹要先存在(真实应用里由 create_tab 建立)
+        fs::create_dir_all(d.path().join("tabs/t1")).unwrap();
+        fs::create_dir_all(d.path().join("tabs/t2")).unwrap();
         s.save_block("t1", &Block::text("b1", "a0", "![](keep.png)"))
             .unwrap();
         s.save_image("t1", "keep.png", PNG).unwrap();
@@ -210,6 +236,8 @@ mod tests {
     fn clean_keeps_unreferenced_images_already_in_git() {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(d.path()).unwrap();
+        // 写块之前 tab 文件夹要先存在(真实应用里由 create_tab 建立)
+        fs::create_dir_all(d.path().join("tabs/t1")).unwrap();
         s.save_block("t1", &Block::text("b1", "a0", "没有引用"))
             .unwrap();
         s.save_image("t1", "synced.png", PNG).unwrap();

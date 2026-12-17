@@ -9,6 +9,7 @@ import { blockExtensions, drawHooks, insertBlockAfter, insertDrawing } from "./e
 import { TabImages } from "./images";
 import { type MdMode, markdown } from "./markdown";
 import { type Diff, diff, isDraw, newBlock, parse, serialize } from "./model";
+import { enqueueWrite, idle } from "./save-queue";
 
 /** 同步协调用:同步前先落盘,同步后按需从磁盘重新载入。 */
 export interface EditorApi {
@@ -37,12 +38,6 @@ interface Props {
 
 const external = Annotation.define<boolean>(); // 来自磁盘的替换,不触发保存
 
-/**
- * 每个 tab 最后一个保存队列。切走又马上切回同一个 tab 时,新编辑器要等旧编辑器的写入
- * (尤其是还在写的图片和随后的块保存)都做完再从磁盘载入,否则会读到旧内容、再被旧写入覆盖。
- */
-const tabQueues = new Map<string, Promise<void>>();
-
 /** 一个 tab 的分块编辑器:载入块文件 → 编辑 → 停止输入 300ms 后只保存有变化的块。 */
 export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api, onOpenSettings }: Props) {
   const mdCompartment = useRef(new Compartment()).current;
@@ -63,14 +58,8 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
     let view: EditorView | undefined;
     let cancelled = false;
     const saved = new Map<string, Block>();
-    let chain = tabQueues.get(tab) ?? Promise.resolve();
-    const enqueue = (op: () => Promise<unknown>) => {
-      chain = chain.then(op).then(
-        () => {},
-        (e) => console.error("保存失败", e),
-      );
-      tabQueues.set(tab, chain);
-    };
+    // 写入排进这个 tab 的队列(save-queue.ts):切走又马上切回时,新编辑器等旧编辑器的写入做完再载入
+    const enqueue = (op: () => Promise<unknown>) => enqueueWrite(tab, op);
     const draws = new DrawHost({
       tab,
       enqueue,
@@ -104,7 +93,7 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
     const save = debounce(persist, 300);
     const flush = () => view && save.flush(view.state.doc.toString());
 
-    chain
+    idle(tab)
       .then(() => loadBlocks(tab))
       .then((blocks) => {
         if (cancelled || !host.current) return;
@@ -149,11 +138,11 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
         flush: async () => {
           await draws.flush();
           flush();
-          await chain;
+          await idle(tab);
         },
         isDirty,
         reload: async () => {
-          await chain;
+          await idle(tab);
           if (!view || isDirty()) return false;
           const blocks = await loadBlocks(tab);
           if (!view || isDirty()) return false;

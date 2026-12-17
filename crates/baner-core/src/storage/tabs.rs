@@ -161,6 +161,8 @@ mod tests {
     fn legacy_folder_without_tab_json_is_listed() {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(d.path()).unwrap();
+        // 模拟升级前的旧文件夹:有块文件,没有 tab.json
+        fs::create_dir_all(d.path().join("tabs/default")).unwrap();
         s.save_block("default", &Block::text("b0", "a0", "x"))
             .unwrap();
         assert_eq!(
