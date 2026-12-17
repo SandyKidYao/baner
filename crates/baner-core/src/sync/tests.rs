@@ -540,3 +540,13 @@ fn tracked_files_of_a_fresh_repository_is_empty() {
     let e = env();
     assert!(tracked_files(&e.a).unwrap().is_empty());
 }
+
+/// 三审 #3:.git 在但 HEAD 丢了(libgit2 也报 NotFound)时不能当成「没有仓库」
+#[test]
+fn tracked_files_fails_when_git_dir_exists_but_head_is_missing() {
+    let e = env();
+    put(&e.a, "t1", "b1", "x");
+    run(&e.a);
+    fs::remove_file(e.a.join(".git/HEAD")).unwrap();
+    assert!(tracked_files(&e.a).is_err());
+}

@@ -77,31 +77,24 @@ pub fn detect(dir: &Path) -> Detect {
 }
 
 /// 已进 git 的文件(索引里或 HEAD 里),路径相对数据目录、用 `/` 分隔。
-/// 确实不是 git 仓库、或还没有任何提交时为空;仓库在但读不了(配置或索引损坏等)时报错,
+/// 没有 `.git`、或还没有任何提交时为空;`.git` 在但读不了(HEAD 丢失、配置或索引损坏等)时报错,
 /// 调用方据此不做清理。只读,不改仓库。
 ///
 /// 启动时的图片清理只删不在这里面的图片(ADR-0011):删除已同步的文件会在合并时
 /// 悄悄压过另一台设备新加的引用。算上 HEAD,是因为关掉同步的 tab 会被移出索引。
 pub fn tracked_files(dir: &Path) -> Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
-    let repo = match Repository::open(dir) {
-        Ok(r) => r,
-        Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(out),
-        Err(e) => return Err(e.into()),
-    };
+    // 只有确实没有 .git(从没配过同步)才算空;.git 在却打不开(HEAD 丢失、配置损坏)一律报错
+    if !dir.join(".git").exists() {
+        return Ok(out);
+    }
+    let repo = Repository::open(dir)?;
     for e in repo.index()?.iter() {
         out.insert(entry_path(&e));
     }
     let head = match repo.head() {
         Ok(h) => Some(h.peel_to_tree()?),
-        Err(e)
-            if matches!(
-                e.code(),
-                git2::ErrorCode::UnbornBranch | git2::ErrorCode::NotFound
-            ) =>
-        {
-            None
-        }
+        Err(e) if e.code() == git2::ErrorCode::UnbornBranch => None, // 还没有任何提交
         Err(e) => return Err(e.into()),
     };
     if let Some(tree) = head {

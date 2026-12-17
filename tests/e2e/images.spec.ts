@@ -152,7 +152,8 @@ test("复审 #1:落盘期间选中了别的文字,图片引用插在粘贴的位
   await paste(page); // 光标在行末
   await page.keyboard.press("Shift+Home"); // 落盘之前选中整行
   await expect(page.locator(".md-img img")).toHaveAttribute("src", /^blob:/);
-  await page.waitForTimeout(450);
+  // 含引用的块保存排在图片写入(模拟 600ms)之后:等它存好再刷新
+  await expect.poll(async () => (await blockTexts(page)).some((t) => t.includes("!["))).toBe(true);
   await page.reload();
   await expect(line(page, 0)).toHaveText("原来的一整行");
   await expect(page.locator(".md-img img")).toHaveCount(1);
@@ -172,4 +173,57 @@ test("复审 #3:粘贴后立刻切走 tab,落盘完成后引用照样写进块�
   await page.keyboard.press("ControlOrMeta+1");
   await expect(page.locator(".md-img img")).toHaveAttribute("src", /^blob:/);
   await expect(line(page, 0)).toHaveText("切走之前");
+});
+
+test("三审 #1:落盘期间切走再切回 tab,新输入的文字不被旧编辑器的收尾覆盖", async ({ page }) => {
+  await open(page);
+  await page.keyboard.type("原文");
+  await page.waitForTimeout(450); // 先让「原文」落盘,新旧编辑器操作的是同一个块
+  await page.evaluate(() => localStorage.setItem("baner-mock-save-image-delay", "1200"));
+  await paste(page);
+  await page.keyboard.press("ControlOrMeta+t");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+1"); // 图片还没写完就切回来
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.type("新文字");
+  await page.waitForTimeout(1800); // 自动保存 + 图片写完 + 旧编辑器收尾
+  await page.reload();
+  await expect(editor(page)).toContainText("新文字");
+  await expect(page.locator(".md-img img")).toHaveCount(1);
+});
+
+test("三审 #2:同步等待期间切走 tab,收尾存好的图片引用不被再次覆盖", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "同步与加密" }).click();
+  const panel = page.getByRole("region", { name: "同步与加密" });
+  await panel.getByRole("button", { name: "用 GitHub 登录" }).click();
+  await panel.getByRole("list", { name: "仓库" }).getByRole("button", { name: "octo/baner-notes" }).click();
+  await expect(page.getByRole("button", { name: /已同步/ })).toBeVisible();
+  await page.getByRole("button", { name: "关闭" }).click();
+  await editor(page).click();
+  await page.keyboard.type("原文");
+  await page.evaluate(() => localStorage.setItem("baner-mock-save-image-delay", "800"));
+  await paste(page);
+  await page
+    .getByRole("button", { name: /已同步|同步/ })
+    .first()
+    .click();
+  await page.keyboard.press("ControlOrMeta+t");
+  await page.waitForTimeout(1500);
+  expect((await blockTexts(page)).some((t) => /原文\n!\[\]\([0-9a-z]+\.png\)/.test(t))).toBe(true);
+});
+
+test("三审 #4:选中文字粘贴图片后接着输入,不会把图片替换掉", async ({ page }) => {
+  await open(page);
+  await page.keyboard.type("要被替换的字");
+  await page.keyboard.press("Shift+Home");
+  await paste(page);
+  await expect(page.locator(".md-img img")).toHaveAttribute("src", /^blob:/);
+  await page.keyboard.type("图片说明");
+  await page.waitForTimeout(450);
+  await page.reload();
+  await expect(page.locator(".md-img img")).toHaveCount(1);
+  await expect(editor(page)).toContainText("图片说明");
+  await expect(editor(page)).not.toContainText("要被替换的字");
 });
