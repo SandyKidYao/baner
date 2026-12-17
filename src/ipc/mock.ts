@@ -233,7 +233,8 @@ export function installMockIpc() {
           "baner-mock-sync-count",
           String(Number(localStorage.getItem("baner-mock-sync-count")) + 1),
         );
-        // 测试可设置 localStorage["baner-mock-sync-incoming"] = {tabs, blocks} 模拟远端带来的内容
+        // 测试可设置 localStorage["baner-mock-sync-incoming"] = {tabs, blocks, images?} 模拟远端带来的内容;
+        // images 的键是 "<tab>/<图片名>",值是 base64
         const incoming = localStorage.getItem("baner-mock-sync-incoming");
         let changedTabs: string[] = [];
         // 测试可设置 localStorage["baner-mock-sync-keyreset"] 模拟本机钥匙被仓库里的主密钥取代
@@ -245,13 +246,19 @@ export function installMockIpc() {
           write(cur);
         }
         if (!err && incoming) {
-          const x = JSON.parse(incoming) as { tabs: TabMeta[]; blocks: Record<string, Block[]> };
+          const x = JSON.parse(incoming) as {
+            tabs: TabMeta[];
+            blocks: Record<string, Block[]>;
+            images?: Record<string, string>;
+          };
           const cur = read();
           cur.__tabs = [...(cur.__tabs ?? []), ...x.tabs];
           for (const [t, bs] of Object.entries(x.blocks)) cur[t] = bs;
+          cur.__images = { ...cur.__images, ...x.images };
           write(cur);
           localStorage.removeItem("baner-mock-sync-incoming");
-          changedTabs = x.tabs.map((t) => t.id);
+          const imageTabs = Object.keys(x.images ?? {}).map((k) => k.split("/")[0]);
+          changedTabs = [...new Set([...x.tabs.map((t) => t.id), ...Object.keys(x.blocks), ...imageTabs])];
         }
         // 测试可设置 localStorage["baner-mock-sync-noop"] 模拟没有任何变化的同步
         const noop = !!localStorage.getItem("baner-mock-sync-noop");
@@ -330,6 +337,9 @@ export function installMockIpc() {
     const tab = h.get("baner-tab");
     const name = h.get("baner-name");
     if (!tab || !name || !(args instanceof Uint8Array)) throw "invalid name: bad save_image request";
+    // 测试可设置 localStorage["baner-mock-save-image-error"] 模拟写入失败
+    const err = localStorage.getItem("baner-mock-save-image-error");
+    if (err) throw err;
     const db = read();
     db.__images = { ...db.__images, [`${tab}/${name}`]: toBase64(args) };
     write(db);

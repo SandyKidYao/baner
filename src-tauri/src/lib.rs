@@ -538,8 +538,11 @@ pub fn run() {
             if let Some(k) = secrets.get(FILE_KEY)? {
                 store.set_key(Some(FileKey::parse(&k)?));
             }
-            // 编辑器载入之前清理没人引用的图片(ADR-0011);失败不影响启动,下次再清
-            let _ = store.clean_images();
+            // 编辑器载入之前清理没人引用、也还没进 git 的图片(ADR-0011);
+            // 读不了 git 时不清理,失败也不影响启动,下次再清
+            if let Ok(tracked) = sync::tracked_files(&dir) {
+                let _ = store.clean_images(&tracked);
+            }
             app.manage(AppState {
                 store: Arc::new(Mutex::new(store)),
                 data_dir: dir,

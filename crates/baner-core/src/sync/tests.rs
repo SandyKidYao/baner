@@ -465,3 +465,61 @@ fn unreachable_remote_is_reported_as_network() {
     let err = sync_against(&format!("http://127.0.0.1:{port}/o/r.git")).unwrap_err();
     assert!(matches!(err, Error::Network(_)), "{err}");
 }
+
+/// 评审 #1:A 删了引用还没同步,B 在另一个块里复用同一张图并同步;A 重启清理后再同步,图片不能丢。
+#[test]
+fn startup_image_cleanup_does_not_lose_an_image_reused_on_another_device() {
+    let e = env();
+    let png: &[u8] = b"\x89PNG\r\n\x1a\nPIXELS";
+    put(&e.a, "t1", "b1", "![](x.png)");
+    Store::open(&e.a)
+        .unwrap()
+        .save_image("t1", "x.png", png)
+        .unwrap();
+    run(&e.a);
+    run(&e.b);
+    put(&e.a, "t1", "b1", "删掉了");
+    Store::open(&e.b)
+        .unwrap()
+        .save_block("t1", &Block::text("b2", "a1", "又用了 ![](x.png)"))
+        .unwrap();
+    run(&e.b);
+    let tracked = tracked_files(&e.a).unwrap();
+    Store::open(&e.a).unwrap().clean_images(&tracked).unwrap(); // A 重启
+    run(&e.a);
+    run(&e.b);
+    for d in [&e.a, &e.b] {
+        assert!(get(d, "t1").iter().any(|t| t.contains("![](x.png)")));
+        assert_eq!(
+            Store::open(d)
+                .unwrap()
+                .load_image("t1", "x.png")
+                .unwrap()
+                .as_deref(),
+            Some(png),
+            "{}",
+            d.display()
+        );
+    }
+}
+
+/// 粘贴后、同步前就删掉了引用的图片:还没进 git,启动时照常清理;已同步的图片和 tab.json 都算已跟踪
+#[test]
+fn tracked_files_lists_synced_files_so_only_unsynced_images_are_cleaned() {
+    let e = env();
+    let png: &[u8] = b"\x89PNG\r\n\x1a\nPIXELS";
+    put(&e.a, "t1", "b1", "无引用");
+    let s = Store::open(&e.a).unwrap();
+    s.save_image("t1", "synced.png", png).unwrap();
+    run(&e.a);
+    s.save_image("t1", "fresh.png", png).unwrap();
+    let tracked = tracked_files(&e.a).unwrap();
+    assert!(tracked.contains("tabs/t1/synced.png") && tracked.contains("tabs/t1/a0~b1.md"));
+    assert!(!tracked.contains("tabs/t1/fresh.png"));
+    assert_eq!(s.clean_images(&tracked).unwrap(), vec!["t1/fresh.png"]);
+    assert!(
+        tracked_files(&e._tmp.path().join("not-a-repo"))
+            .unwrap()
+            .is_empty()
+    );
+}

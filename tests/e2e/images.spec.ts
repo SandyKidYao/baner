@@ -86,3 +86,56 @@ test("源码模式只显示引用文字;缺失的图片显示提示", async ({ p
   await expect(page.locator(".md-img")).toHaveCount(0);
   await expect(line(page, 0)).toHaveText("![](missing1.png)");
 });
+
+test("评审 #2:图片保存失败时保留原文,不留下失效的引用", async ({ page }) => {
+  await open(page);
+  await page.keyboard.type("原来的文字");
+  await page.waitForTimeout(450);
+  await page.evaluate(() => localStorage.setItem("baner-mock-save-image-error", "io: disk full"));
+  await page.keyboard.press("Shift+Home"); // 选中这一行,粘贴会替换选区
+  await paste(page);
+  await expect(page.getByRole("status")).toContainText("图片保存失败");
+  await page.waitForTimeout(450);
+  await page.reload();
+  await expect(line(page, 0)).toHaveText("原来的文字");
+  await expect(page.locator(".md-img")).toHaveCount(0);
+});
+
+test("评审 #3:跨行的图片语法不让编辑器崩溃,原样显示", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await open(page);
+  await page.keyboard.type("![第一行");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("第二行](x1.png)");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("正文");
+  await expect(line(page, 2)).toHaveText("正文");
+  await expect(line(page, 1)).toHaveText("第二行](x1.png)");
+  expect(errors).toEqual([]);
+});
+
+test("评审 #5:同步只带回图片文件时,「图片缺失」变成图片", async ({ page }) => {
+  await open(page);
+  await page.keyboard.type("![](late1.png)");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".md-img-missing")).toBeVisible();
+  await page.waitForTimeout(450);
+  const tab = (await page.evaluate(
+    () => JSON.parse(localStorage.getItem("baner-mock-store") ?? "{}").__tabs[0].id,
+  )) as string;
+  await page.evaluate(
+    ([t, b64]) =>
+      localStorage.setItem(
+        "baner-mock-sync-incoming",
+        JSON.stringify({ tabs: [], blocks: {}, images: { [`${t}/late1.png`]: b64 } }),
+      ),
+    [tab, PNG_B64],
+  );
+  await page.getByRole("button", { name: "同步与加密" }).click();
+  const panel = page.getByRole("region", { name: "同步与加密" });
+  await panel.getByRole("button", { name: "用 GitHub 登录" }).click();
+  await panel.getByRole("list", { name: "仓库" }).getByRole("button", { name: "octo/baner-notes" }).click();
+  await expect(page.locator(".md-img img")).toHaveAttribute("src", /^blob:/);
+  await expect(page.locator(".md-img-missing")).toHaveCount(0);
+});

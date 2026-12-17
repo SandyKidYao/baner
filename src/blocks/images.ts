@@ -41,8 +41,12 @@ export function imageInsert(col: number, names: string[]): string {
 export interface ImageHooks {
   /** 图片的地址(blob URL);缺失或读取失败时为 null */
   url: (name: string) => Promise<string | null>;
-  /** 保存一张粘贴的图片,立即返回文件名;saved 在落盘后完成 */
-  add: (file: Blob, ext: string) => { name: string; saved: Promise<void> };
+  /** 保存一张粘贴的图片,落盘后给出文件名;失败时 reject,不留预览 */
+  add: (file: Blob, ext: string) => Promise<string>;
+  /** 图片缺失时登记;同步后(reload)回调,让占位重新取一次 */
+  onMissing: (retry: () => void) => void;
+  /** 编辑器还在(切走 tab 后,落盘晚到的粘贴不再往旧编辑器里插) */
+  readonly alive: boolean;
 }
 export const imageHooks = Facet.define<ImageHooks, ImageHooks | null>({ combine: (v) => v[0] ?? null });
 
@@ -50,6 +54,8 @@ export const imageHooks = Facet.define<ImageHooks, ImageHooks | null>({ combine:
 export class TabImages implements ImageHooks {
   private urls = new Map<string, Promise<string | null>>();
   private made: string[] = [];
+  private missing: (() => void)[] = [];
+  private destroyed = false;
 
   constructor(
     private readonly tab: string,
@@ -81,23 +87,39 @@ export class TabImages implements ImageHooks {
 
   add = (file: Blob, ext: string) => {
     const name = `${newId()}.${ext}`;
-    // 先用粘贴来的数据显示,不等落盘
-    this.urls.set(name, Promise.resolve(this.blobUrl(file)));
-    const saved = new Promise<void>((resolve, reject) =>
+    return new Promise<string>((resolve, reject) =>
       this.enqueue(async () => {
         try {
           await saveImage(this.tab, name, new Uint8Array(await file.arrayBuffer()));
-          resolve();
         } catch (e) {
           reject(e);
           throw e; // 队列照常记一笔「保存失败」
         }
+        // 落盘之后才有预览和引用:保存失败时不会留下指向不存在文件的引用
+        if (!this.destroyed) this.urls.set(name, Promise.resolve(this.blobUrl(file)));
+        resolve(name);
       }),
     );
-    return { name, saved };
   };
 
+  onMissing = (retry: () => void) => {
+    this.missing.push(retry);
+  };
+
+  /** 同步之后调用:缺失的图片可能被带过来了,让占位重新取一次 */
+  reload() {
+    const retry = this.missing;
+    this.missing = [];
+    for (const r of retry) r();
+  }
+
+  get alive() {
+    return !this.destroyed;
+  }
+
   destroy() {
+    this.destroyed = true;
+    this.missing = [];
     for (const u of this.made) URL.revokeObjectURL(u);
     this.made = [];
     this.urls.clear();
@@ -135,21 +157,23 @@ const pastePlugin = EditorView.domEventHandlers({
       showNote(view, sel.from, "图片超过 10 MB,没有粘贴", false);
       return true;
     }
-    const added = files.map((f) => hooks.add(f, imageExt(f.type) as string));
-    const insert = imageInsert(
-      sel.from - line.from,
-      added.map((a) => a.name),
+    // 先落盘再插入引用(本机写文件,通常几毫秒);失败时原文不动
+    Promise.all(files.map((f) => hooks.add(f, imageExt(f.type) as string))).then(
+      (names) => {
+        if (!hooks.alive) return;
+        const now = view.state.selection.main;
+        const insert = imageInsert(now.from - view.state.doc.lineAt(now.from).from, names);
+        view.dispatch({
+          changes: { from: now.from, to: now.to, insert },
+          selection: { anchor: now.from + insert.length },
+          scrollIntoView: true,
+          userEvent: "input.paste",
+        });
+      },
+      () => {
+        if (hooks.alive) showNote(view, view.state.selection.main.from, "图片保存失败", false);
+      },
     );
-    view.dispatch({
-      changes: { from: sel.from, to: sel.to, insert },
-      selection: { anchor: sel.from + insert.length },
-      scrollIntoView: true,
-      userEvent: "input.paste",
-    });
-    Promise.all(added.map((a) => a.saved)).catch(() => {
-      const at = Math.min(sel.from, view.state.doc.length);
-      showNote(view, at, "图片保存失败", false);
-    });
     return true;
   },
 });
@@ -171,15 +195,20 @@ export class ImageWidget extends WidgetType {
     img.addEventListener("load", () => view.requestMeasure());
     wrap.appendChild(img);
     const hooks = view.state.facet(imageHooks);
-    void (hooks ? hooks.url(this.name) : Promise.resolve(null)).then((u) => {
-      if (u) {
-        img.src = u;
-        return;
-      }
-      wrap.classList.add("md-img-missing");
-      wrap.textContent = `图片缺失:${this.name}`;
-      view.requestMeasure();
-    });
+    const show = () =>
+      void (hooks ? hooks.url(this.name) : Promise.resolve(null)).then((u) => {
+        if (u) {
+          wrap.classList.remove("md-img-missing");
+          wrap.replaceChildren(img);
+          img.src = u;
+          return;
+        }
+        wrap.classList.add("md-img-missing");
+        wrap.textContent = `图片缺失:${this.name}`;
+        view.requestMeasure();
+        hooks?.onMissing(show);
+      });
+    show();
     wrap.addEventListener("mousedown", (e) => {
       e.preventDefault();
       view.dispatch({ selection: { anchor: view.posAtDOM(wrap) }, userEvent: "select" });

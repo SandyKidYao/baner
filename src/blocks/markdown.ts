@@ -220,7 +220,9 @@ function build(view: EditorView, mode: MdMode): DecorationSet {
             // 本 tab 里的图片:所见模式、光标不在这一行时显示成图片;否则原文淡色显示
             const url = n.node.getChild("URL");
             const src = url ? doc.sliceString(url.from, url.to) : "";
-            if (live(n.from) && isLocalImage(src))
+            // 跨行的(合法但少见)只原样显示:插件给的替换装饰不能跨过换行
+            const oneLine = doc.lineAt(n.from).number === doc.lineAt(n.to).number;
+            if (live(n.from) && oneLine && isLocalImage(src))
               add(n.from, n.to, Decoration.replace({ widget: new ImageWidget(src) }));
             else add(n.from, n.to, mark("md-mk"));
             return false;

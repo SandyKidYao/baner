@@ -152,6 +152,7 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
           saved.clear();
           for (const b of blocks) saved.set(b.id, b);
           draws.reload(); // 同步可能只改了图块内容,文档本身不变
+          images.reload(); // 也可能只带回了缺失的图片
           const doc = serialize(blocks.length > 0 ? blocks : [newBlock(null, null)]);
           if (doc === view.state.doc.toString()) return true;
           const head = Math.min(view.state.selection.main.head, doc.length);
