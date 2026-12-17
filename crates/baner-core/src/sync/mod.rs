@@ -77,19 +77,34 @@ pub fn detect(dir: &Path) -> Detect {
 }
 
 /// 已进 git 的文件(索引里或 HEAD 里),路径相对数据目录、用 `/` 分隔。
-/// 不是 git 仓库时为空。只读,不改仓库。
+/// 确实不是 git 仓库、或还没有任何提交时为空;仓库在但读不了(配置或索引损坏等)时报错,
+/// 调用方据此不做清理。只读,不改仓库。
 ///
 /// 启动时的图片清理只删不在这里面的图片(ADR-0011):删除已同步的文件会在合并时
 /// 悄悄压过另一台设备新加的引用。算上 HEAD,是因为关掉同步的 tab 会被移出索引。
 pub fn tracked_files(dir: &Path) -> Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
-    let Ok(repo) = Repository::open(dir) else {
-        return Ok(out);
+    let repo = match Repository::open(dir) {
+        Ok(r) => r,
+        Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(out),
+        Err(e) => return Err(e.into()),
     };
     for e in repo.index()?.iter() {
         out.insert(entry_path(&e));
     }
-    if let Some(tree) = repo.head().ok().and_then(|h| h.peel_to_tree().ok()) {
+    let head = match repo.head() {
+        Ok(h) => Some(h.peel_to_tree()?),
+        Err(e)
+            if matches!(
+                e.code(),
+                git2::ErrorCode::UnbornBranch | git2::ErrorCode::NotFound
+            ) =>
+        {
+            None
+        }
+        Err(e) => return Err(e.into()),
+    };
+    if let Some(tree) = head {
         tree.walk(git2::TreeWalkMode::PreOrder, |root, e| {
             if e.kind() == Some(git2::ObjectType::Blob)
                 && let Ok(name) = e.name()

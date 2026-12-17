@@ -79,9 +79,11 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
       upserts: d.upserts.filter((b) => !isDraw(b) || draws.cache.has(b.id)),
     });
 
-    const persist = (doc: string) =>
+    /** doc 可以是函数:到队列里轮到它时才算(编辑器销毁时要等还在落盘的粘贴) */
+    const persist = (doc: string | (() => string)) =>
       enqueue(async () => {
-        const { upserts, deletes } = pending(diff(saved, parse(doc)));
+        const text = typeof doc === "string" ? doc : doc();
+        const { upserts, deletes } = pending(diff(saved, parse(text)));
         for (const b of deletes) {
           await deleteBlock(tab, b);
           saved.delete(b.id);
@@ -133,6 +135,7 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
 
     const isDirty = () => {
       if (!view) return false;
+      if (images.hasPending(view.state)) return true;
       const d = pending(diff(saved, parse(view.state.doc.toString())));
       return d.upserts.length + d.deletes.length > 0;
     };
@@ -140,6 +143,9 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
       api.current = {
         flush: async () => {
           await draws.flush();
+          flush();
+          await chain;
+          // 队列里落盘完成的粘贴刚插入了引用,把它也存下来
           flush();
           await chain;
         },
@@ -178,14 +184,16 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
     document.addEventListener("visibilitychange", flush);
     return () => {
       cancelled = true;
+      images.destroy();
       void draws.flush();
-      flush();
+      // 还在落盘的粘贴:等它们写完,把引用补进最后的文档再存(放弃本次的防抖,统一在队列里存)
+      const last = view?.state;
+      if (last) save.flush(() => images.settle(last));
       window.removeEventListener("blur", flush);
       document.removeEventListener("visibilitychange", flush);
       view?.destroy();
       viewRef.current = null;
       draws.destroy();
-      images.destroy();
       if (api) api.current = null;
     };
   }, [tab, api, mdCompartment]);

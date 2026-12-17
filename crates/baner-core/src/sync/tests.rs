@@ -523,3 +523,20 @@ fn tracked_files_lists_synced_files_so_only_unsynced_images_are_cleaned() {
             .is_empty()
     );
 }
+
+/// 复审 #2:仓库在但读不了(配置损坏)时要报错,不能当成「没有仓库」,否则启动清理会删掉已同步的图片
+#[test]
+fn tracked_files_fails_when_the_repository_cannot_be_read() {
+    let e = env();
+    put(&e.a, "t1", "b1", "x");
+    run(&e.a);
+    fs::write(e.a.join(".git/config"), "[core\n garbage").unwrap();
+    assert!(tracked_files(&e.a).is_err());
+}
+
+/// 新建、还没有提交的仓库:HEAD 不存在不算错误
+#[test]
+fn tracked_files_of_a_fresh_repository_is_empty() {
+    let e = env();
+    assert!(tracked_files(&e.a).unwrap().is_empty());
+}

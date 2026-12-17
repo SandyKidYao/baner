@@ -338,6 +338,9 @@ export function installMockIpc() {
     const name = h.get("baner-name");
     if (!tab || !name || !(args instanceof Uint8Array)) throw "invalid name: bad save_image request";
     // 测试可设置 localStorage["baner-mock-save-image-error"] 模拟写入失败
+    // 测试可设置 localStorage["baner-mock-save-image-delay"](毫秒)让写入变慢
+    const delay = Number(localStorage.getItem("baner-mock-save-image-delay"));
+    if (delay) await new Promise((r) => setTimeout(r, delay));
     const err = localStorage.getItem("baner-mock-save-image-error");
     if (err) throw err;
     const db = read();

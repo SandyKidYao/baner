@@ -139,3 +139,37 @@ test("评审 #5:同步只带回图片文件时,「图片缺失」变成图片", 
   await expect(page.locator(".md-img img")).toHaveAttribute("src", /^blob:/);
   await expect(page.locator(".md-img-missing")).toHaveCount(0);
 });
+
+const blockTexts = async (page: Page) =>
+  Object.entries(await db(page))
+    .filter(([k]) => !k.startsWith("__"))
+    .flatMap(([, v]) => (v as { text: string }[]).map((b) => b.text));
+
+test("复审 #1:落盘期间选中了别的文字,图片引用插在粘贴的位置,不覆盖新选区", async ({ page }) => {
+  await open(page);
+  await page.keyboard.type("原来的一整行");
+  await page.evaluate(() => localStorage.setItem("baner-mock-save-image-delay", "600"));
+  await paste(page); // 光标在行末
+  await page.keyboard.press("Shift+Home"); // 落盘之前选中整行
+  await expect(page.locator(".md-img img")).toHaveAttribute("src", /^blob:/);
+  await page.waitForTimeout(450);
+  await page.reload();
+  await expect(line(page, 0)).toHaveText("原来的一整行");
+  await expect(page.locator(".md-img img")).toHaveCount(1);
+});
+
+test("复审 #3:粘贴后立刻切走 tab,落盘完成后引用照样写进块里", async ({ page }) => {
+  await open(page);
+  await page.keyboard.type("切走之前");
+  await page.evaluate(() => localStorage.setItem("baner-mock-save-image-delay", "600"));
+  await paste(page);
+  await page.keyboard.press("ControlOrMeta+t");
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(900); // 落盘在切走之后才完成
+  await expect
+    .poll(async () => (await blockTexts(page)).some((t) => /!\[\]\([0-9a-z]+\.png\)/.test(t)))
+    .toBe(true);
+  await page.keyboard.press("ControlOrMeta+1");
+  await expect(page.locator(".md-img img")).toHaveAttribute("src", /^blob:/);
+  await expect(line(page, 0)).toHaveText("切走之前");
+});

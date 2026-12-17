@@ -1,6 +1,6 @@
 // 文本块里的图片(ADR-0011):粘贴时把图片存成 tab 文件夹里的文件,在光标处插入 `![](<id>.png)`;
 // 所见模式下,光标不在那一行时显示成图片(markdown.ts 的 Image 节点)。
-import { type Extension, Facet } from "@codemirror/state";
+import { type EditorState, type Extension, Facet, StateEffect, StateField } from "@codemirror/state";
 import { EditorView, WidgetType } from "@codemirror/view";
 import { loadImage, saveImage } from "../ipc";
 import { showNote } from "./code-blocks";
@@ -37,16 +37,43 @@ export function imageInsert(col: number, names: string[]): string {
   return `${col > 0 ? "\n" : ""}${names.map((n) => `![](${n})`).join("\n")}\n`;
 }
 
+/** 等待落盘的一次粘贴:粘贴时的选区及其原文,位置随之后的编辑映射 */
+interface PendingPaste {
+  id: number;
+  from: number;
+  to: number;
+  text: string;
+}
+const addPending = StateEffect.define<PendingPaste>();
+const dropPending = StateEffect.define<number>();
+export const pendingPastes = StateField.define<PendingPaste[]>({
+  create: () => [],
+  update(v, tr) {
+    let out = tr.docChanged
+      ? v.map((p) => ({ ...p, from: tr.changes.mapPos(p.from, -1), to: tr.changes.mapPos(p.to, -1) }))
+      : v;
+    for (const e of tr.effects) {
+      if (e.is(addPending)) out = [...out, e.value];
+      else if (e.is(dropPending)) out = out.filter((p) => p.id !== e.value);
+    }
+    return out;
+  },
+});
+
+/** 落盘后插入引用的位置:粘贴时选中的原文没变就替换它;变了就只插在粘贴起点,不删用户之后的改动 */
+function pasteChange(state: EditorState, p: PendingPaste, names: string[]) {
+  const to = state.sliceDoc(p.from, p.to) === p.text ? p.to : p.from;
+  return { from: p.from, to, insert: imageInsert(p.from - state.doc.lineAt(p.from).from, names) };
+}
+
 /** 编辑器取图片、存图片的入口,由 TabEditor 按 tab 提供 */
 export interface ImageHooks {
   /** 图片的地址(blob URL);缺失或读取失败时为 null */
   url: (name: string) => Promise<string | null>;
-  /** 保存一张粘贴的图片,落盘后给出文件名;失败时 reject,不留预览 */
-  add: (file: Blob, ext: string) => Promise<string>;
+  /** 粘贴图片:先落盘,成功后在粘贴的位置插入引用;失败时原文不动 */
+  paste: (view: EditorView, files: File[]) => void;
   /** 图片缺失时登记;同步后(reload)回调,让占位重新取一次 */
   onMissing: (retry: () => void) => void;
-  /** 编辑器还在(切走 tab 后,落盘晚到的粘贴不再往旧编辑器里插) */
-  readonly alive: boolean;
 }
 export const imageHooks = Facet.define<ImageHooks, ImageHooks | null>({ combine: (v) => v[0] ?? null });
 
@@ -56,6 +83,9 @@ export class TabImages implements ImageHooks {
   private made: string[] = [];
   private missing: (() => void)[] = [];
   private destroyed = false;
+  private seq = 0;
+  /** 落盘结束的粘贴:文件名,失败为 null。编辑器销毁后由 settle 取用 */
+  private results = new Map<number, string[] | null>();
 
   constructor(
     private readonly tab: string,
@@ -85,22 +115,72 @@ export class TabImages implements ImageHooks {
     return p;
   };
 
-  add = (file: Blob, ext: string) => {
-    const name = `${newId()}.${ext}`;
-    return new Promise<string>((resolve, reject) =>
-      this.enqueue(async () => {
-        try {
-          await saveImage(this.tab, name, new Uint8Array(await file.arrayBuffer()));
-        } catch (e) {
-          reject(e);
-          throw e; // 队列照常记一笔「保存失败」
+  paste = (view: EditorView, files: File[]) => {
+    const sel = view.state.selection.main;
+    const id = ++this.seq;
+    view.dispatch({
+      effects: addPending.of({ id, from: sel.from, to: sel.to, text: view.state.sliceDoc(sel.from, sel.to) }),
+    });
+    // 写入排进保存队列:之后排队的块保存(包括编辑器销毁时的那次)一定在它之后
+    this.enqueue(async () => {
+      const names: string[] = [];
+      try {
+        for (const f of files) {
+          const name = `${newId()}.${imageExt(f.type)}`;
+          await saveImage(this.tab, name, new Uint8Array(await f.arrayBuffer()));
+          names.push(name);
+          if (!this.destroyed) this.urls.set(name, Promise.resolve(this.blobUrl(f)));
         }
-        // 落盘之后才有预览和引用:保存失败时不会留下指向不存在文件的引用
-        if (!this.destroyed) this.urls.set(name, Promise.resolve(this.blobUrl(file)));
-        resolve(name);
-      }),
-    );
+      } catch (e) {
+        this.finish(view, id, null);
+        throw e; // 队列照常记一笔「保存失败」
+      }
+      this.finish(view, id, names);
+    });
   };
+
+  private finish(view: EditorView, id: number, names: string[] | null) {
+    if (this.destroyed) {
+      this.results.set(id, names);
+      return;
+    }
+    const p = view.state.field(pendingPastes).find((x) => x.id === id);
+    if (!p) return;
+    if (!names) {
+      view.dispatch({ effects: dropPending.of(id) });
+      showNote(view, p.from, "图片保存失败", false);
+      return;
+    }
+    const ch = pasteChange(view.state, p, names);
+    const sel = view.state.selection.main;
+    // 光标还停在粘贴处:像同步粘贴一样移到图片下面;否则不动用户的光标和选区
+    const stayed = sel.empty && sel.head === p.to;
+    view.dispatch({
+      changes: ch,
+      effects: dropPending.of(id),
+      selection: stayed ? { anchor: ch.from + ch.insert.length } : undefined,
+      scrollIntoView: stayed,
+      userEvent: "input.paste",
+    });
+  }
+
+  /** 有粘贴还在等落盘(这时从磁盘重新载入会打乱它的位置) */
+  hasPending(state: EditorState) {
+    return state.field(pendingPastes).length > 0;
+  }
+
+  /**
+   * 编辑器销毁后的收尾:把落盘成功的粘贴应用到编辑器最后的状态上,返回要保存的文档。
+   * TabEditor 在保存队列里调用,排在这些图片写入之后,所以结果都已知。
+   */
+  settle(state: EditorState): string {
+    const changes = state.field(pendingPastes).flatMap((p) => {
+      const names = this.results.get(p.id);
+      return names ? [pasteChange(state, p, names)] : [];
+    });
+    this.results.clear();
+    return changes.length ? state.update({ changes }).state.doc.toString() : state.doc.toString();
+  }
 
   onMissing = (retry: () => void) => {
     this.missing.push(retry);
@@ -113,10 +193,6 @@ export class TabImages implements ImageHooks {
     for (const r of retry) r();
   }
 
-  get alive() {
-    return !this.destroyed;
-  }
-
   destroy() {
     this.destroyed = true;
     this.missing = [];
@@ -126,7 +202,7 @@ export class TabImages implements ImageHooks {
   }
 
   get extension(): Extension {
-    return [imageHooks.of(this), pastePlugin];
+    return [imageHooks.of(this), pendingPastes, pastePlugin];
   }
 }
 
@@ -157,23 +233,7 @@ const pastePlugin = EditorView.domEventHandlers({
       showNote(view, sel.from, "图片超过 10 MB,没有粘贴", false);
       return true;
     }
-    // 先落盘再插入引用(本机写文件,通常几毫秒);失败时原文不动
-    Promise.all(files.map((f) => hooks.add(f, imageExt(f.type) as string))).then(
-      (names) => {
-        if (!hooks.alive) return;
-        const now = view.state.selection.main;
-        const insert = imageInsert(now.from - view.state.doc.lineAt(now.from).from, names);
-        view.dispatch({
-          changes: { from: now.from, to: now.to, insert },
-          selection: { anchor: now.from + insert.length },
-          scrollIntoView: true,
-          userEvent: "input.paste",
-        });
-      },
-      () => {
-        if (hooks.alive) showNote(view, view.state.selection.main.from, "图片保存失败", false);
-      },
-    );
+    hooks.paste(view, files);
     return true;
   },
 });
