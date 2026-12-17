@@ -9,7 +9,7 @@ import { blockExtensions, drawHooks, insertBlockAfter, insertDrawing } from "./e
 import { TabImages } from "./images";
 import { type MdMode, markdown } from "./markdown";
 import { type Diff, diff, isDraw, newBlock, parse, serialize } from "./model";
-import { enqueueWrite, idle } from "./save-queue";
+import { createTabWriter, idle } from "./save-queue";
 
 /** 同步协调用:同步前先落盘,同步后按需从磁盘重新载入。 */
 export interface EditorApi {
@@ -59,7 +59,7 @@ export function TabEditor({ tab, mdMode, onReady, autoFocus = true, onSaved, api
     let cancelled = false;
     const saved = new Map<string, Block>();
     // 写入排进这个 tab 的队列(save-queue.ts):切走又马上切回时,新编辑器等旧编辑器的写入做完再载入
-    const enqueue = (op: () => Promise<unknown>) => enqueueWrite(tab, op);
+    const enqueue = createTabWriter(tab);
     const draws = new DrawHost({
       tab,
       enqueue,

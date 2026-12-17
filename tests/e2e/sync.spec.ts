@@ -249,6 +249,47 @@ test("占位 tab 里写过内容就保留", async ({ page }) => {
   await expect(page.locator(".strip .tab .tab-g")).toHaveText(["工", "需"]);
 });
 
+test("删除的 tab 经同步恢复后,同一窗口里新写的内容仍能保存", async ({ page }) => {
+  const tab = { id: "t1", name: "笔记", glyph: "笔", key: "a0" };
+  await page.addInitScript((tab) => {
+    localStorage.setItem(
+      "baner-mock-store",
+      JSON.stringify({
+        __sync: { remoteUrl: "https://github.com/octo/notes.git", hasToken: true, unsyncedTabs: [] },
+        __tabs: [tab, { id: "t2", name: "工作", glyph: "工", key: "a1" }],
+      }),
+    );
+  }, tab);
+  await page.goto("/");
+  const sync = page.getByRole("button", { name: /已同步/ });
+  await expect(sync).toBeVisible();
+  const notes = page.locator(".strip .tab", { hasText: "笔记" });
+  await notes.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "删除", exact: true }).click();
+  await page.getByRole("menuitem", { name: "再按一次确认删除" }).click();
+  await expect(notes).toHaveCount(0);
+
+  // 另一台设备修改了这个 tab,合并保留修改的一边,tab id 不变。
+  await page.evaluate((tab) => {
+    localStorage.setItem(
+      "baner-mock-sync-incoming",
+      JSON.stringify({ tabs: [tab], blocks: { t1: [{ id: "b1", key: "a0", text: "远端" }] } }),
+    );
+  }, tab);
+  await sync.click();
+  await notes.click();
+  const editor = page.getByTestId("editor");
+  await expect(editor).toContainText("远端");
+  await editor.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("和本机");
+  await expect(editor).toContainText("远端和本机");
+  await page.locator(".strip .tab", { hasText: "工作" }).click();
+  await expect(editor).not.toContainText("远端");
+  await notes.click();
+  await expect(editor).toContainText("远端和本机");
+});
+
 test("新设备首次同步时跳过还没用过的占位 tab;写了内容之后就同步它", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator(".strip .tab .tab-g")).toHaveText(["工"]);
